@@ -7,7 +7,7 @@ license = {file="LICENSE"}
 readme = "README.md"
 requires-python = ">= 3.12"
 dependencies = [
-    "arcade-actions>=0.8.2",
+    "arcade-actions>=0.10.7",
 ]
 
 [project.optional-dependencies]
