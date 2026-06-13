@@ -159,7 +159,6 @@ class PlayerStateMachine(StateMachine):
         Idle.to(Walk, cond="move and not shift")
         | Idle.to(Run, cond="move and shift and forward")  # Can only run forward
         | Idle.to(Walk, cond="move and shift")  # Shift+backward -> still just walk
-        | Idle.to(Idle, unless="move")
         | Walk.to(Run, cond="move and shift and forward")  # Can only run forward
         | Walk.to(Idle, unless="move")  # Movement released
         | Run.to(Walk, cond="move and not shift")  # Still moving, shift released
@@ -336,6 +335,89 @@ class PlayerStateMachine(StateMachine):
             cmd = self._queue.popleft()
             self.ctx.input_state.latest_cmd = cmd
             self.action(self.ctx.input_state)
+
+    def _make_action_complete_callback(self):
+        """Factory for on_action_complete callbacks that chain buffered actions or resume movement."""
+
+        def _on_action_complete():
+            if self._queue:
+                cmd = self._queue.popleft()
+                self.ctx.input_state.latest_cmd = cmd
+                self.action(self.ctx.input_state)
+            else:
+                self.resume()
+
+        return _on_action_complete
+
+    def _setup_action_state(self, state_name: str) -> None:
+        """Common setup for discrete action states: animation, offset, and callbacks.
+
+        This is called by custom handlers to eliminate code duplication from auto-generated handlers.
+        """
+        info = self.ctx.figure.state_info[state_name]
+        direction = self.ctx.input_state.direction
+
+        Action.stop_actions_for_target(self.ctx.figure, tag="player")
+        Action.stop_actions_for_target(self.ctx.figure, tag="player_motion")
+        setup_cycle(
+            sprite=self.ctx.figure,
+            info=info,
+            direction=direction,
+            on_cycle_complete=self._make_action_complete_callback(),
+            sprite_tag="player",
+        )
+
+        # Apply horizontal offset
+        if info.offset_x or info.offset_y:
+            from actions import move_by
+
+            move_by(self.ctx.figure, (info.offset_x, info.offset_y))
+
+    def on_enter_Jump(self):
+        """Jump handler: normal from Idle, wave pattern from Walk/Run."""
+        from actions import create_wave_pattern, infinite, move_until
+
+        # Consume the command
+        self._consume_cmd()
+
+        Action.stop_actions_for_target(self.ctx.figure, tag="player")
+        Action.stop_actions_for_target(self.ctx.figure, tag="player_motion")
+        # Common animation setup
+        self._setup_action_state("Jump")
+
+        # State-aware movement: check which movement states are currently "just exited"
+        # by seeing if we still have momentum/velocity in their direction
+        info = self.ctx.figure.state_info["Jump"]
+        direction = self.ctx.input_state.direction
+
+        # Determine jump type based on current input state (moving = came from Walk/Run)
+        from_movement_state = self.ctx.input_state.move
+
+        if from_movement_state:
+            print("from_movement_state")
+            # Higher jump using quarter wave pattern (trough to crest)
+            wave_action = create_wave_pattern(
+                amplitude=20000,  # Jump height in pixels
+                length=20000,  # Forward distance
+                speed=300,  # Movement speed in pixels per frame
+                start_progress=0.25,  # Start from trough (bottom)
+                end_progress=1.0,  # End at crest (top) - quarter wave
+            )
+            wave_action.apply(self.ctx.figure, tag="player_motion")
+        else:
+            print("not from_movement_state")
+            # Normal jump from Idle - use configured velocity
+            if info.x_vel or info.y_vel:
+                move_until(
+                    self.ctx.figure,
+                    velocity=(info.x_vel * direction, info.y_vel),
+                    condition=infinite,
+                    tag="player_motion",
+                )
+
+    def on_exit_Jump(self):
+        Action.stop_actions_for_target(self.ctx.figure, tag="player")
+        Action.stop_actions_for_target(self.ctx.figure, tag="player_motion")
 
 
 @auto_state_handlers("enemy")
